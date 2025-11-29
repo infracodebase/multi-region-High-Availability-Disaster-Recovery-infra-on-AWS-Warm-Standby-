@@ -1,0 +1,443 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Security and KMS stack with customer-managed encryption keys'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Description: 'Name of the project for resource naming'
+
+  Environment:
+    Type: String
+    Description: 'Environment name'
+
+Resources:
+  # Customer-managed KMS Key for Aurora encryption
+  KMSKeyAurora:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub 'Customer-managed KMS key for Aurora encryption - ${ProjectName}'
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: 'Enable IAM User Permissions'
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: 'Allow Aurora Service'
+            Effect: Allow
+            Principal:
+              Service: 'rds.amazonaws.com'
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:GenerateDataKey'
+              - 'kms:CreateGrant'
+              - 'kms:DescribeKey'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+      KeyRotationStatus: true
+      KeyUsage: ENCRYPT_DECRYPT
+      KeySpec: SYMMETRIC_DEFAULT
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-aurora-kms-key'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Purpose
+          Value: 'Aurora Database Encryption'
+
+  KMSKeyAuroraAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/${ProjectName}-aurora-key'
+      TargetKeyId: !Ref KMSKeyAurora
+
+  # Customer-managed KMS Key for S3 encryption
+  KMSKeyS3:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub 'Customer-managed KMS key for S3 encryption - ${ProjectName}'
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: 'Enable IAM User Permissions'
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: 'Allow S3 Service'
+            Effect: Allow
+            Principal:
+              Service: 's3.amazonaws.com'
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:GenerateDataKey'
+              - 'kms:CreateGrant'
+              - 'kms:DescribeKey'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+          - Sid: 'Allow CloudTrail Service'
+            Effect: Allow
+            Principal:
+              Service: 'cloudtrail.amazonaws.com'
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:GenerateDataKey'
+              - 'kms:CreateGrant'
+              - 'kms:DescribeKey'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+      KeyRotationStatus: true
+      KeyUsage: ENCRYPT_DECRYPT
+      KeySpec: SYMMETRIC_DEFAULT
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-s3-kms-key'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Purpose
+          Value: 'S3 Bucket Encryption'
+
+  KMSKeyS3Alias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/${ProjectName}-s3-key'
+      TargetKeyId: !Ref KMSKeyS3
+
+  # Customer-managed KMS Key for Secrets Manager
+  KMSKeySecrets:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub 'Customer-managed KMS key for Secrets Manager - ${ProjectName}'
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: 'Enable IAM User Permissions'
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: 'Allow Secrets Manager Service'
+            Effect: Allow
+            Principal:
+              Service: 'secretsmanager.amazonaws.com'
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:GenerateDataKey'
+              - 'kms:CreateGrant'
+              - 'kms:DescribeKey'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+          - Sid: 'Allow Lambda Service'
+            Effect: Allow
+            Principal:
+              Service: 'lambda.amazonaws.com'
+            Action:
+              - 'kms:Decrypt'
+              - 'kms:DescribeKey'
+            Resource: '*'
+            Condition:
+              StringEquals:
+                'aws:SourceAccount': !Ref AWS::AccountId
+      KeyRotationStatus: true
+      KeyUsage: ENCRYPT_DECRYPT
+      KeySpec: SYMMETRIC_DEFAULT
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-secrets-kms-key'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Purpose
+          Value: 'Secrets Manager Encryption'
+
+  KMSKeySecretsAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/${ProjectName}-secrets-key'
+      TargetKeyId: !Ref KMSKeySecrets
+
+  # Customer-managed KMS Key for CloudWatch Logs
+  KMSKeyCloudWatch:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub 'Customer-managed KMS key for CloudWatch Logs - ${ProjectName}'
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: 'Enable IAM User Permissions'
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: 'Allow CloudWatch Logs'
+            Effect: Allow
+            Principal:
+              Service: !Sub 'logs.${AWS::Region}.amazonaws.com'
+            Action:
+              - 'kms:Encrypt'
+              - 'kms:Decrypt'
+              - 'kms:ReEncrypt*'
+              - 'kms:GenerateDataKey*'
+              - 'kms:DescribeKey'
+            Resource: '*'
+            Condition:
+              ArnEquals:
+                'kms:EncryptionContext:aws:logs:arn': !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:*'
+      KeyRotationStatus: true
+      KeyUsage: ENCRYPT_DECRYPT
+      KeySpec: SYMMETRIC_DEFAULT
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-cloudwatch-kms-key'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Purpose
+          Value: 'CloudWatch Logs Encryption'
+
+  KMSKeyCloudWatchAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub 'alias/${ProjectName}-cloudwatch-key'
+      TargetKeyId: !Ref KMSKeyCloudWatch
+
+  # IAM Role for VPC Flow Logs
+  VPCFlowLogsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-vpc-flow-logs-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: vpc-flow-logs.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CloudWatchLogsDeliveryPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogGroups
+                  - logs:DescribeLogStreams
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:*'
+              - Effect: Allow
+                Action:
+                  - kms:Encrypt
+                  - kms:Decrypt
+                  - kms:ReEncrypt*
+                  - kms:GenerateDataKey*
+                  - kms:DescribeKey
+                Resource: !GetAtt KMSKeyCloudWatch.Arn
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-vpc-flow-logs-role'
+        - Key: Environment
+          Value: !Ref Environment
+
+  # IAM Role for Lambda functions
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-lambda-execution-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: KMSAccessPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                Resource:
+                  - !GetAtt KMSKeySecrets.Arn
+                  - !GetAtt KMSKeyAurora.Arn
+                  - !GetAtt KMSKeyS3.Arn
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-lambda-execution-role'
+        - Key: Environment
+          Value: !Ref Environment
+
+  # Security baseline - Config Service
+  ConfigServiceRole:
+    Type: AWS::IAM::ServiceLinkedRole
+    Properties:
+      AWSServiceName: config.amazonaws.com
+      Description: 'Service-linked role for AWS Config'
+
+  ConfigDeliveryChannel:
+    Type: AWS::Config::DeliveryChannel
+    Properties:
+      Name: !Sub '${ProjectName}-config-delivery-channel'
+      S3BucketName: !Ref ConfigS3Bucket
+      ConfigSnapshotDeliveryProperties:
+        DeliveryFrequency: Daily
+
+  ConfigS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectName}-config-bucket-${AWS::AccountId}-${AWS::Region}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref KMSKeyS3
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ConfigLogRetention
+            Status: Enabled
+            ExpirationInDays: 365
+            NoncurrentVersionExpirationInDays: 90
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectName}-config-bucket'
+        - Key: Environment
+          Value: !Ref Environment
+
+  ConfigS3BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ConfigS3Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AWSConfigBucketPermissionsCheck
+            Effect: Allow
+            Principal:
+              Service: config.amazonaws.com
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt ConfigS3Bucket.Arn
+            Condition:
+              StringEquals:
+                'AWS:SourceAccount': !Ref AWS::AccountId
+          - Sid: AWSConfigBucketExistenceCheck
+            Effect: Allow
+            Principal:
+              Service: config.amazonaws.com
+            Action: s3:ListBucket
+            Resource: !GetAtt ConfigS3Bucket.Arn
+            Condition:
+              StringEquals:
+                'AWS:SourceAccount': !Ref AWS::AccountId
+          - Sid: AWSConfigBucketDelivery
+            Effect: Allow
+            Principal:
+              Service: config.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${ConfigS3Bucket}/*'
+            Condition:
+              StringEquals:
+                's3:x-amz-acl': bucket-owner-full-control
+                'AWS:SourceAccount': !Ref AWS::AccountId
+
+  ConfigConfigurationRecorder:
+    Type: AWS::Config::ConfigurationRecorder
+    DependsOn: ConfigServiceRole
+    Properties:
+      Name: !Sub '${ProjectName}-config-recorder'
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig'
+      RecordingGroup:
+        AllSupported: true
+        IncludeGlobalResourceTypes: true
+
+Outputs:
+  KMSKeyAuroraId:
+    Description: 'KMS Key ID for Aurora encryption'
+    Value: !Ref KMSKeyAurora
+    Export:
+      Name: !Sub '${AWS::StackName}-aurora-kms-key'
+
+  KMSKeyAuroraArn:
+    Description: 'KMS Key ARN for Aurora encryption'
+    Value: !GetAtt KMSKeyAurora.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-aurora-kms-key-arn'
+
+  KMSKeyS3Id:
+    Description: 'KMS Key ID for S3 encryption'
+    Value: !Ref KMSKeyS3
+    Export:
+      Name: !Sub '${AWS::StackName}-s3-kms-key'
+
+  KMSKeyS3Arn:
+    Description: 'KMS Key ARN for S3 encryption'
+    Value: !GetAtt KMSKeyS3.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-s3-kms-key-arn'
+
+  KMSKeySecretsId:
+    Description: 'KMS Key ID for Secrets Manager encryption'
+    Value: !Ref KMSKeySecrets
+    Export:
+      Name: !Sub '${AWS::StackName}-secrets-kms-key'
+
+  KMSKeySecretsArn:
+    Description: 'KMS Key ARN for Secrets Manager encryption'
+    Value: !GetAtt KMSKeySecrets.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-secrets-kms-key-arn'
+
+  KMSKeyCloudWatchId:
+    Description: 'KMS Key ID for CloudWatch Logs encryption'
+    Value: !Ref KMSKeyCloudWatch
+    Export:
+      Name: !Sub '${AWS::StackName}-cloudwatch-kms-key'
+
+  KMSKeyCloudWatchArn:
+    Description: 'KMS Key ARN for CloudWatch Logs encryption'
+    Value: !GetAtt KMSKeyCloudWatch.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-cloudwatch-kms-key-arn'
+
+  VPCFlowLogsRoleArn:
+    Description: 'IAM Role ARN for VPC Flow Logs'
+    Value: !GetAtt VPCFlowLogsRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-vpc-flow-logs-role-arn'
+
+  LambdaExecutionRoleArn:
+    Description: 'IAM Role ARN for Lambda functions'
+    Value: !GetAtt LambdaExecutionRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-lambda-execution-role-arn'
+
+  ConfigS3BucketName:
+    Description: 'S3 bucket name for AWS Config'
+    Value: !Ref ConfigS3Bucket
+    Export:
+      Name: !Sub '${AWS::StackName}-config-s3-bucket'

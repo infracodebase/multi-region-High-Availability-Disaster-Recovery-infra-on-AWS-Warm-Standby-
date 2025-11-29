@@ -1,0 +1,376 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Secure Multi-Region DR Architecture with Aurora Global Database - Main Template'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: 'multi-region-dr'
+    Description: 'Name of the project for resource naming'
+
+  Environment:
+    Type: String
+    Default: 'prod'
+    AllowedValues: ['dev', 'staging', 'prod']
+    Description: 'Environment name'
+
+  PrimaryRegion:
+    Type: String
+    Default: 'us-east-1'
+    Description: 'Primary AWS region'
+
+  SecondaryRegion:
+    Type: String
+    Default: 'us-west-2'
+    Description: 'Secondary AWS region for DR'
+
+  InstanceTypeFrontend:
+    Type: String
+    Default: 't3.medium'
+    AllowedValues: ['t3.small', 't3.medium', 't3.large']
+    Description: 'EC2 instance type for frontend servers'
+
+  InstanceTypeApplication:
+    Type: String
+    Default: 't3.medium'
+    AllowedValues: ['t3.small', 't3.medium', 't3.large']
+    Description: 'EC2 instance type for application servers'
+
+  DBInstanceClass:
+    Type: String
+    Default: 'db.r6g.large'
+    AllowedValues: ['db.r6g.large', 'db.r6g.xlarge', 'db.r6g.2xlarge']
+    Description: 'Aurora instance class'
+
+  MinCapacityPrimary:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 10
+    Description: 'Minimum capacity for primary region auto-scaling groups'
+
+  MaxCapacityPrimary:
+    Type: Number
+    Default: 6
+    MinValue: 2
+    MaxValue: 20
+    Description: 'Maximum capacity for primary region auto-scaling groups'
+
+  MinCapacitySecondary:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 5
+    Description: 'Minimum capacity for secondary region auto-scaling groups (warm standby)'
+
+  MaxCapacitySecondary:
+    Type: Number
+    Default: 10
+    MinValue: 2
+    MaxValue: 20
+    Description: 'Maximum capacity for secondary region auto-scaling groups (DR scaling)'
+
+  DBMasterUsername:
+    Type: String
+    Default: 'admin'
+    Description: 'Master username for Aurora database'
+    NoEcho: true
+
+  NotificationEmail:
+    Type: String
+    Description: 'Email address for alerts and notifications'
+    AllowedPattern: '^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: 'Project Configuration'
+        Parameters:
+          - ProjectName
+          - Environment
+          - NotificationEmail
+      - Label:
+          default: 'Regional Configuration'
+        Parameters:
+          - PrimaryRegion
+          - SecondaryRegion
+      - Label:
+          default: 'Compute Configuration'
+        Parameters:
+          - InstanceTypeFrontend
+          - InstanceTypeApplication
+          - MinCapacityPrimary
+          - MaxCapacityPrimary
+          - MinCapacitySecondary
+          - MaxCapacitySecondary
+      - Label:
+          default: 'Database Configuration'
+        Parameters:
+          - DBInstanceClass
+          - DBMasterUsername
+
+Mappings:
+  RegionMap:
+    us-east-1:
+      AZ1: 'us-east-1a'
+      AZ2: 'us-east-1b'
+      AZ3: 'us-east-1c'
+    us-west-2:
+      AZ1: 'us-west-2a'
+      AZ2: 'us-west-2b'
+      AZ3: 'us-west-2c'
+
+Resources:
+  # Deploy KMS and Security stack first
+  SecurityStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: './security-kms.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+
+  # Deploy networking stack
+  NetworkingPrimaryStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: './networking-primary.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        Region: !Ref PrimaryRegion
+
+  NetworkingSecondaryStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: './networking-secondary.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        Region: !Ref SecondaryRegion
+
+  # Deploy security groups
+  SecurityGroupsStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - NetworkingPrimaryStack
+      - NetworkingSecondaryStack
+    Properties:
+      TemplateURL: './security-groups.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        PrimaryVPCId: !GetAtt NetworkingPrimaryStack.Outputs.VPCId
+        SecondaryVPCId: !GetAtt NetworkingSecondaryStack.Outputs.VPCId
+
+  # Deploy database stack with secrets
+  DatabaseStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - SecurityStack
+      - SecurityGroupsStack
+    Properties:
+      TemplateURL: './database-global.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        DBInstanceClass: !Ref DBInstanceClass
+        DBMasterUsername: !Ref DBMasterUsername
+        PrimarySubnetIds: !GetAtt NetworkingPrimaryStack.Outputs.DatabaseSubnetIds
+        SecondarySubnetIds: !GetAtt NetworkingSecondaryStack.Outputs.DatabaseSubnetIds
+        PrimarySecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.PrimaryDatabaseSecurityGroupId
+        SecondarySecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.SecondaryDatabaseSecurityGroupId
+        KMSKeyPrimaryId: !GetAtt SecurityStack.Outputs.KMSKeyAuroraId
+        KMSKeySecretsId: !GetAtt SecurityStack.Outputs.KMSKeySecretsId
+
+  # Deploy WAF stack
+  WAFStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: './waf.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+
+  # Deploy load balancer stack
+  LoadBalancerStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - SecurityGroupsStack
+      - WAFStack
+    Properties:
+      TemplateURL: './load-balancers.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        PrimarySubnetIds: !GetAtt NetworkingPrimaryStack.Outputs.PublicSubnetIds
+        SecondarySubnetIds: !GetAtt NetworkingSecondaryStack.Outputs.PublicSubnetIds
+        PrimarySecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.PrimaryALBSecurityGroupId
+        SecondarySecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.SecondaryALBSecurityGroupId
+        WAFPrimaryId: !GetAtt WAFStack.Outputs.WAFPrimaryId
+        WAFSecondaryId: !GetAtt WAFStack.Outputs.WAFSecondaryId
+
+  # Deploy compute stack
+  ComputeStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - LoadBalancerStack
+      - DatabaseStack
+    Properties:
+      TemplateURL: './compute.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        InstanceTypeFrontend: !Ref InstanceTypeFrontend
+        InstanceTypeApplication: !Ref InstanceTypeApplication
+        MinCapacityPrimary: !Ref MinCapacityPrimary
+        MaxCapacityPrimary: !Ref MaxCapacityPrimary
+        MinCapacitySecondary: !Ref MinCapacitySecondary
+        MaxCapacitySecondary: !Ref MaxCapacitySecondary
+        PrimaryPrivateSubnetIds: !GetAtt NetworkingPrimaryStack.Outputs.PrivateSubnetIds
+        SecondaryPrivateSubnetIds: !GetAtt NetworkingSecondaryStack.Outputs.PrivateSubnetIds
+        PrimaryFrontendSecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.PrimaryFrontendSecurityGroupId
+        SecondaryFrontendSecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.SecondaryFrontendSecurityGroupId
+        PrimaryApplicationSecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.PrimaryApplicationSecurityGroupId
+        SecondaryApplicationSecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.SecondaryApplicationSecurityGroupId
+        PrimaryTargetGroupArn: !GetAtt LoadBalancerStack.Outputs.PrimaryFrontendTargetGroupArn
+        SecondaryTargetGroupArn: !GetAtt LoadBalancerStack.Outputs.SecondaryFrontendTargetGroupArn
+        DatabasePrimaryEndpoint: !GetAtt DatabaseStack.Outputs.PrimaryClusterEndpoint
+        DatabaseSecondaryEndpoint: !GetAtt DatabaseStack.Outputs.SecondaryClusterEndpoint
+
+  # Deploy monitoring stack
+  MonitoringStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - ComputeStack
+    Properties:
+      TemplateURL: './monitoring.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        NotificationEmail: !Ref NotificationEmail
+        PrimaryALBArn: !GetAtt LoadBalancerStack.Outputs.PrimaryALBArn
+        SecondaryALBArn: !GetAtt LoadBalancerStack.Outputs.SecondaryALBArn
+        PrimaryClusterId: !GetAtt DatabaseStack.Outputs.PrimaryClusterId
+        SecondaryClusterId: !GetAtt DatabaseStack.Outputs.SecondaryClusterId
+
+  # Deploy security monitoring stack
+  SecurityMonitoringStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - MonitoringStack
+    Properties:
+      TemplateURL: './security-monitoring.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        NotificationTopicArn: !GetAtt MonitoringStack.Outputs.SecurityAlertsTopicArn
+
+  # Deploy DNS and Route53 health checks
+  DNSStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - LoadBalancerStack
+    Properties:
+      TemplateURL: './dns.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        PrimaryALBDNSName: !GetAtt LoadBalancerStack.Outputs.PrimaryALBDNSName
+        SecondaryALBDNSName: !GetAtt LoadBalancerStack.Outputs.SecondaryALBDNSName
+        PrimaryALBHostedZoneId: !GetAtt LoadBalancerStack.Outputs.PrimaryALBHostedZoneId
+        SecondaryALBHostedZoneId: !GetAtt LoadBalancerStack.Outputs.SecondaryALBHostedZoneId
+
+  # Deploy backup testing
+  BackupTestingStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn:
+      - DatabaseStack
+      - MonitoringStack
+    Properties:
+      TemplateURL: './backup-testing.yaml'
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        PrimaryClusterId: !GetAtt DatabaseStack.Outputs.PrimaryClusterId
+        SecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.PrimaryDatabaseSecurityGroupId
+        SubnetGroupName: !GetAtt DatabaseStack.Outputs.PrimarySubnetGroupName
+        NotificationTopicArn: !GetAtt MonitoringStack.Outputs.InfrastructureAlertsTopicArn
+        SecretArn: !GetAtt DatabaseStack.Outputs.DatabaseSecretArn
+
+Outputs:
+  # Network Outputs
+  PrimaryVPCId:
+    Description: 'Primary VPC ID'
+    Value: !GetAtt NetworkingPrimaryStack.Outputs.VPCId
+    Export:
+      Name: !Sub '${AWS::StackName}-primary-vpc-id'
+
+  SecondaryVPCId:
+    Description: 'Secondary VPC ID'
+    Value: !GetAtt NetworkingSecondaryStack.Outputs.VPCId
+    Export:
+      Name: !Sub '${AWS::StackName}-secondary-vpc-id'
+
+  # Load Balancer Outputs
+  PrimaryApplicationURL:
+    Description: 'Primary application URL'
+    Value: !Sub 'https://${LoadBalancerStack.Outputs.PrimaryALBDNSName}'
+
+  SecondaryApplicationURL:
+    Description: 'Secondary application URL (DR)'
+    Value: !Sub 'https://${LoadBalancerStack.Outputs.SecondaryALBDNSName}'
+
+  # Database Outputs
+  PrimaryDatabaseEndpoint:
+    Description: 'Primary Aurora cluster endpoint'
+    Value: !GetAtt DatabaseStack.Outputs.PrimaryClusterEndpoint
+    Export:
+      Name: !Sub '${AWS::StackName}-primary-db-endpoint'
+
+  SecondaryDatabaseEndpoint:
+    Description: 'Secondary Aurora cluster endpoint'
+    Value: !GetAtt DatabaseStack.Outputs.SecondaryClusterEndpoint
+    Export:
+      Name: !Sub '${AWS::StackName}-secondary-db-endpoint'
+
+  # Monitoring Outputs
+  SecurityDashboardURL:
+    Description: 'CloudWatch Security Dashboard URL'
+    Value: !GetAtt MonitoringStack.Outputs.SecurityDashboardURL
+
+  InfrastructureDashboardURL:
+    Description: 'CloudWatch Infrastructure Dashboard URL'
+    Value: !GetAtt MonitoringStack.Outputs.InfrastructureDashboardURL
+
+  # DNS Output
+  ApplicationDNSName:
+    Description: 'Primary application DNS name with failover'
+    Value: !GetAtt DNSStack.Outputs.ApplicationDNSName
+
+  # Security Outputs
+  GuardDutyStatus:
+    Description: 'GuardDuty enablement status'
+    Value: !GetAtt SecurityMonitoringStack.Outputs.GuardDutyStatus
+
+  SecurityHubStatus:
+    Description: 'Security Hub enablement status'
+    Value: !GetAtt SecurityMonitoringStack.Outputs.SecurityHubStatus
+
+  # Cost Information
+  EstimatedMonthlyCost:
+    Description: 'Estimated monthly cost (USD)'
+    Value: '$800-1200'
+
+  # DR Information
+  RPOTarget:
+    Description: 'Recovery Point Objective'
+    Value: '15 minutes'
+
+  RTOTarget:
+    Description: 'Recovery Time Objective'
+    Value: '30 minutes'
+
+  BackupRetention:
+    Description: 'Database backup retention period'
+    Value: '7 days'

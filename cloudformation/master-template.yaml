@@ -1,0 +1,171 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Master template for warm standby DR architecture with Aurora Global Database'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: warm-standby-dr
+    Description: Project name for resource naming
+
+  Environment:
+    Type: String
+    Default: production
+    Description: Environment name
+
+  PrimaryRegion:
+    Type: String
+    Default: us-east-1
+    Description: Primary AWS region
+
+  SecondaryRegion:
+    Type: String
+    Default: us-west-2
+    Description: Secondary AWS region for DR
+
+  DomainName:
+    Type: String
+    Default: example.com
+    Description: Domain name for the application
+
+  VpcCidrPrimary:
+    Type: String
+    Default: 10.1.0.0/16
+    Description: CIDR block for primary region VPC
+
+  VpcCidrSecondary:
+    Type: String
+    Default: 10.2.0.0/16
+    Description: CIDR block for secondary region VPC
+
+  DBMasterUsername:
+    Type: String
+    Default: admin
+    Description: Master username for Aurora database
+    NoEcho: true
+
+  DBMasterPassword:
+    Type: String
+    MinLength: 8
+    Description: Master password for Aurora database
+    NoEcho: true
+
+  InstanceTypeFrontend:
+    Type: String
+    Default: t3.medium
+    Description: EC2 instance type for frontend servers
+
+  InstanceTypeApplication:
+    Type: String
+    Default: t3.large
+    Description: EC2 instance type for application servers
+
+  AuroraInstanceClass:
+    Type: String
+    Default: db.r6g.large
+    Description: Aurora instance class
+
+  MinCapacityPrimary:
+    Type: Number
+    Default: 2
+    Description: Minimum capacity for Auto Scaling Groups in primary region
+
+  MaxCapacityPrimary:
+    Type: Number
+    Default: 10
+    Description: Maximum capacity for Auto Scaling Groups in primary region
+
+  MinCapacitySecondary:
+    Type: Number
+    Default: 1
+    Description: Minimum capacity for Auto Scaling Groups in secondary region
+
+  MaxCapacitySecondary:
+    Type: Number
+    Default: 8
+    Description: Maximum capacity for Auto Scaling Groups in secondary region
+
+Resources:
+  # Deploy primary region infrastructure
+  PrimaryRegionStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./primary-region.yaml
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        VpcCidr: !Ref VpcCidrPrimary
+        DBMasterUsername: !Ref DBMasterUsername
+        DBMasterPassword: !Ref DBMasterPassword
+        InstanceTypeFrontend: !Ref InstanceTypeFrontend
+        InstanceTypeApplication: !Ref InstanceTypeApplication
+        AuroraInstanceClass: !Ref AuroraInstanceClass
+        MinCapacity: !Ref MinCapacityPrimary
+        MaxCapacity: !Ref MaxCapacityPrimary
+
+  # Deploy secondary region infrastructure (requires cross-region deployment)
+  SecondaryRegionStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./secondary-region.yaml
+      Parameters:
+        ProjectName: !Ref ProjectName
+        Environment: !Ref Environment
+        VpcCidr: !Ref VpcCidrSecondary
+        GlobalClusterIdentifier: !GetAtt PrimaryRegionStack.Outputs.GlobalClusterIdentifier
+        InstanceTypeFrontend: !Ref InstanceTypeFrontend
+        InstanceTypeApplication: !Ref InstanceTypeApplication
+        AuroraInstanceClass: !Ref AuroraInstanceClass
+        MinCapacity: !Ref MinCapacitySecondary
+        MaxCapacity: !Ref MaxCapacitySecondary
+    DependsOn: PrimaryRegionStack
+
+  # Route 53 configuration for DNS failover
+  Route53Stack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./route53.yaml
+      Parameters:
+        ProjectName: !Ref ProjectName
+        DomainName: !Ref DomainName
+        PrimaryALBDNSName: !GetAtt PrimaryRegionStack.Outputs.ALBDNSName
+        PrimaryALBZoneId: !GetAtt PrimaryRegionStack.Outputs.ALBZoneId
+        SecondaryALBDNSName: !GetAtt SecondaryRegionStack.Outputs.ALBDNSName
+        SecondaryALBZoneId: !GetAtt SecondaryRegionStack.Outputs.ALBZoneId
+        PrimaryRegion: !Ref PrimaryRegion
+        SecondaryRegion: !Ref SecondaryRegion
+    DependsOn:
+      - PrimaryRegionStack
+      - SecondaryRegionStack
+
+Outputs:
+  PrimaryVpcId:
+    Description: ID of the primary VPC
+    Value: !GetAtt PrimaryRegionStack.Outputs.VpcId
+    Export:
+      Name: !Sub '${ProjectName}-primary-vpc-id'
+
+  SecondaryVpcId:
+    Description: ID of the secondary VPC
+    Value: !GetAtt SecondaryRegionStack.Outputs.VpcId
+    Export:
+      Name: !Sub '${ProjectName}-secondary-vpc-id'
+
+  PrimaryALBDNSName:
+    Description: DNS name of the primary region ALB
+    Value: !GetAtt PrimaryRegionStack.Outputs.ALBDNSName
+
+  SecondaryALBDNSName:
+    Description: DNS name of the secondary region ALB
+    Value: !GetAtt SecondaryRegionStack.Outputs.ALBDNSName
+
+  GlobalClusterIdentifier:
+    Description: Aurora global cluster identifier
+    Value: !GetAtt PrimaryRegionStack.Outputs.GlobalClusterIdentifier
+
+  Route53ZoneId:
+    Description: Route53 hosted zone ID
+    Value: !GetAtt Route53Stack.Outputs.ZoneId
+
+  ApplicationURL:
+    Description: Application URL with failover
+    Value: !Sub 'http://${DomainName}'

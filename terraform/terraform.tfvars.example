@@ -1,0 +1,41 @@
+# Copy this file to terraform.tfvars and update with your values
+
+# Project Configuration
+project_name = "warm-standby-dr"
+environment  = "production"
+
+# AWS Regions
+primary_region   = "us-east-1"
+secondary_region = "us-west-2"
+
+# Domain Configuration
+domain_name = "example.com"  # Replace with your actual domain
+
+# Network Configuration
+vpc_cidr_primary   = "10.1.0.0/16"
+vpc_cidr_secondary = "10.2.0.0/16"
+
+# Availability Zones (update based on your region)
+availability_zones_primary   = ["us-east-1a", "us-east-1b"]
+availability_zones_secondary = ["us-west-2a", "us-west-2b"]
+
+# Database Configuration
+db_master_username = "admin"
+db_master_password = "your-secure-password-here"  # Use a strong password
+
+# Aurora Configuration
+aurora_engine_version = "8.0.mysql_aurora.3.02.0"
+aurora_instance_class = "db.r6g.large"
+
+# EC2 Instance Types
+instance_type_frontend    = "t3.medium"
+instance_type_application = "t3.large"
+
+# Auto Scaling Configuration
+# Primary region (active)
+min_capacity_primary = 2
+max_capacity_primary = 10
+
+# Secondary region (warm standby)
+min_capacity_secondary = 1
+max_capacity_secondary = 8
